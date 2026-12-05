@@ -55,12 +55,16 @@ class Core:
         )
         if prev_status is None:
             status = dict(current_status)
+            self.prev_status[self.current_session][torrent_id] = dict(current_status)
+        elif any(key not in prev_status for key in current_status):
+            prev_status.update(current_status)
+            status = dict(current_status)
         else:
             status = {}
             for key, value in current_status.items():
-                if key not in prev_status or prev_status[key] != value:
+                if prev_status[key] != value:
                     status[key] = value
-        self.prev_status[self.current_session][torrent_id] = dict(current_status)
+            prev_status.update(current_status)
         return status
 
     def get_session_state(self):
@@ -109,7 +113,7 @@ class TestSessionProxy(BaseTestCase):
         d = self.sp.start()
 
         def do_get_torrents_status(torrent_ids):
-            inital_keys = ['key1']
+            inital_keys = []
             # Advance clock to expire the cache times
             self.clock.advance(2)
             return self.sp.get_torrents_status({'id': torrent_ids}, inital_keys)
@@ -170,8 +174,10 @@ class TestSessionProxy(BaseTestCase):
         self.sp.torrents['a'] = [self.clock.seconds() - self.sp.cache_time - 1, {}]
         self.sp.cache_times['a'] = {}
 
-        result = await client.core.get_torrent_status('a', ['state', 'progress'], True)
-        assert result == {'state': 'Seeding', 'progress': 100}
+        result = await client.core.get_torrent_status(
+            'a', ['state', 'progress', 'save_path', 'label'], True
+        )
+        assert result == expected_status
 
         result = await self.sp.get_torrent_status(
             'a', ['state', 'progress', 'save_path', 'label']
@@ -199,14 +205,53 @@ class TestSessionProxy(BaseTestCase):
         self.sp.cache_times['a'] = {}
 
         result = await client.core.get_torrents_status(
-            {'id': ['a']}, ['state', 'progress'], True
+            {'id': ['a']}, ['state', 'progress', 'save_path', 'label'], True
         )
-        assert result == {'a': {'state': 'Seeding', 'progress': 100}}
+        assert result == {'a': expected_status}
 
         result = await self.sp.get_torrents_status(
             {'hash': 'a'}, ['state', 'progress', 'save_path', 'label']
         )
         assert result == {'a': expected_status}
+
+    async def test_get_torrents_status_mixed_full_diff_and_cached(self):
+        now = self.clock.seconds()
+        expired = now - self.sp.cache_time - 1
+        # 'a' is missing 'key2' -> triggers full_fetch (diff=False)
+        self.sp.torrents['a'] = [expired, {'key1': 1}]
+        self.sp.cache_times['a'] = {'key1': expired}
+        # 'b' has both keys but expired, and 'key2' changed on core -> triggers diff_fetch (diff=True)
+        self.sp.torrents['b'] = [expired, {'key1': 1, 'key2': 2}]
+        self.sp.cache_times['b'] = {'key1': expired, 'key2': expired}
+        client.core.torrents['b']['key2'] = 20
+        # 'c' has both keys fresh in cache -> served from cache even if core changed
+        self.sp.torrents['c'] = [now, {'key1': 1, 'key2': 2}]
+        self.sp.cache_times['c'] = {'key1': now, 'key2': now}
+        client.core.torrents['c']['key2'] = 30
+
+        result = await self.sp.get_torrents_status(
+            {'id': ['a', 'b', 'c']}, ['key1', 'key2']
+        )
+        assert result == {
+            'a': {'key1': 1, 'key2': 2},
+            'b': {'key1': 1, 'key2': 20},
+            'c': {'key1': 1, 'key2': 2},
+        }
+
+    async def test_empty_keys_with_empty_cache_fetches_full_status(self):
+        expired = self.clock.seconds() - self.sp.cache_time - 1
+        # Seed core diff baseline for all keys on 'a' and 'b'
+        await client.core.get_torrents_status({'id': ['a', 'b']}, [], True)
+        self.sp.torrents['a'] = [expired, {}]
+        self.sp.cache_times['a'] = {}
+        self.sp.torrents['b'] = [expired, {}]
+        self.sp.cache_times['b'] = {}
+
+        single_result = await self.sp.get_torrent_status('a', [])
+        assert single_result == client.core.torrents['a']
+
+        multi_result = await self.sp.get_torrents_status({'id': ['b']}, [])
+        assert multi_result == {'b': client.core.torrents['b']}
 
     def test_on_torrent_state_changed_updates_cached_state(self):
         self.sp.torrents['a'][1]['state'] = 'Paused'
