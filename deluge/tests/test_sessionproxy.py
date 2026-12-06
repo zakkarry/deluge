@@ -278,9 +278,7 @@ class TestSessionProxy(BaseTestCase):
             client.core.fail_diff = fail_diff
 
             with pytest.raises(RuntimeError, match='get_torrents_status diff='):
-                await self.sp.get_torrents_status(
-                    {'id': torrent_ids}, ['key1', 'key2']
-                )
+                await self.sp.get_torrents_status({'id': torrent_ids}, ['key1', 'key2'])
 
     async def test_keyword_filter_skips_untracked_torrent(self):
         client.core.torrents['d'] = {'key1': 1, 'key2': 2, 'key3': 3}
@@ -289,3 +287,17 @@ class TestSessionProxy(BaseTestCase):
         result = await self.sp.get_torrents_status({'key1': [1]}, ['key1', 'key2'])
 
         assert result == {tid: {'key1': 1, 'key2': 2} for tid in ('a', 'b', 'c')}
+
+    async def test_empty_keys_fetches_full_status_when_cache_has_only_state(self):
+        expired = self.clock.seconds() - self.sp.cache_time - 1
+        for torrent_id in ('a', 'b'):
+            client.core.torrents[torrent_id]['state'] = 'Seeding'
+            self.sp.torrents[torrent_id] = [expired, {}]
+            self.sp.cache_times[torrent_id] = {}
+            self.sp.on_torrent_state_changed(torrent_id, 'Seeding')
+
+        single_result = await self.sp.get_torrent_status('a', [])
+        assert single_result == client.core.torrents['a']
+
+        multi_result = await self.sp.get_torrents_status({'id': ['b']}, [])
+        assert multi_result == {'b': client.core.torrents['b']}

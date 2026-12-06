@@ -127,7 +127,8 @@ class SessionProxy(component.Component):
 
         """
         if torrent_id in self.torrents:
-            if not keys and not self.torrents[torrent_id][1]:
+            torrent = self.torrents[torrent_id]
+            if not keys and (not torrent[1] or time() - torrent[0] > self.cache_time):
                 d = client.core.get_torrent_status(torrent_id, [], False)
 
                 def on_status(result, torrent_id):
@@ -236,7 +237,7 @@ class SessionProxy(component.Component):
             for torrent_id in torrent_ids:
                 torrent = self.torrents[torrent_id]
                 if not keys:
-                    if not torrent[1]:
+                    if not torrent[1] or t - torrent[0] > self.cache_time:
                         full_fetch.append(torrent_id)
                         continue
                     requested_keys = list(torrent[1])
