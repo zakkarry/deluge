@@ -297,7 +297,7 @@ class SessionProxy(component.Component):
 
             def on_status(result):
                 update_cache(result)
-                torrent_ids = list(result)
+                torrent_ids = [tid for tid in result if tid in self.torrents]
                 missing_torrent_ids = []
 
                 for torrent_id in torrent_ids:

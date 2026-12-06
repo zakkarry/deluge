@@ -281,3 +281,11 @@ class TestSessionProxy(BaseTestCase):
                 await self.sp.get_torrents_status(
                     {'id': torrent_ids}, ['key1', 'key2']
                 )
+
+    async def test_keyword_filter_skips_untracked_torrent(self):
+        client.core.torrents['d'] = {'key1': 1, 'key2': 2, 'key3': 3}
+        self.clock.advance(self.sp.cache_time + 0.1)
+
+        result = await self.sp.get_torrents_status({'key1': [1]}, ['key1', 'key2'])
+
+        assert result == {tid: {'key1': 1, 'key2': 2} for tid in ('a', 'b', 'c')}
