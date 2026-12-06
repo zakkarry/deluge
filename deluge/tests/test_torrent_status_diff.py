@@ -19,7 +19,9 @@ def build_torrent(status):
     torrent = Torrent.__new__(Torrent)
     torrent.prev_status = {}
     torrent.rpcserver = MockRPCServer()
-    torrent.status_funcs = {key: (lambda value=value: value) for key, value in status.items()}
+    torrent.status_funcs = {
+        key: (lambda value=value: value) for key, value in status.items()
+    }
     return torrent
 
 
@@ -58,7 +60,10 @@ def test_get_status_does_not_shrink_diff_baseline_after_narrower_request():
         'save_path': '/downloads',
     }
 
-    assert torrent.get_status(['state', 'progress', 'save_path'], diff=True) == expected_status
+    assert (
+        torrent.get_status(['state', 'progress', 'save_path'], diff=True)
+        == expected_status
+    )
     assert torrent.get_status(['state', 'progress'], diff=True) == {}
     assert torrent.get_status(['state', 'progress', 'save_path'], diff=True) == {}
     assert torrent.prev_status['session-1'] == expected_status
@@ -135,4 +140,3 @@ def test_get_status_diff_false_does_not_overwrite_diff_baseline():
     status['progress'] = 75
     assert torrent.get_status(['state'], diff=False) == {'state': 'Downloading'}
     assert torrent.get_status(['state', 'progress'], diff=True) == {'progress': 75}
-

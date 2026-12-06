@@ -40,10 +40,7 @@ class Core:
         torrent_ids = []
         for torrent_id, torrent in self.torrents.items():
             if all(
-                (
-                    torrent_id if field == 'hash' else torrent.get(field)
-                )
-                in values
+                (torrent_id if field == 'hash' else torrent.get(field)) in values
                 for field, values in filter_dict.items()
             ):
                 torrent_ids.append(torrent_id)
