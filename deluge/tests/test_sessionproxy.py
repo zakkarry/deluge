@@ -12,6 +12,8 @@ from twisted.internet.task import Clock
 import deluge.component as component
 import deluge.ui.sessionproxy
 from deluge.conftest import BaseTestCase
+from deluge.core.torrent import Torrent
+from deluge.tests.test_torrent_status_diff import MockRPCServer
 
 
 class Core:
@@ -95,6 +97,37 @@ class Core:
             else:
                 ret[torrent_id] = current_status
         return succeed(ret)
+
+
+class TorrentCore:
+    """Serves status from real Torrent.get_status, as TorrentManager does."""
+
+    def __init__(self, statuses):
+        self.torrents = {}
+        for torrent_id, status in statuses.items():
+            torrent = Torrent.__new__(Torrent)
+            torrent.prev_status = {}
+            torrent.rpcserver = MockRPCServer()
+            torrent.status_funcs = {
+                key: (lambda status=status, k=key: status[k]) for key in status
+            }
+            self.torrents[torrent_id] = torrent
+
+    def _get_status(self, torrent_id, keys, diff):
+        torrent = self.torrents[torrent_id]
+        torrent_keys = [key for key in keys if key in torrent.status_funcs]
+        return torrent.get_status(torrent_keys, diff, all_keys=not keys)
+
+    def get_torrent_status(self, torrent_id, keys, diff=False):
+        return succeed(self._get_status(torrent_id, keys, diff))
+
+    def get_torrents_status(self, filter_dict, keys, diff=False):
+        return succeed(
+            {
+                torrent_id: self._get_status(torrent_id, keys, diff)
+                for torrent_id in filter_dict['id']
+            }
+        )
 
 
 class Client:
@@ -225,10 +258,11 @@ class TestSessionProxy(BaseTestCase):
     async def test_get_torrents_status_mixed_full_diff_and_cached(self):
         now = self.clock.seconds()
         expired = now - self.sp.cache_time - 1
-        # 'a' is missing 'key2' -> triggers full_fetch (diff=False)
+        # 'a' lacks 'key2'; the seeded daemon baseline omits it from the diff,
+        # so it must come from the diff=False follow-up.
         self.sp.torrents['a'] = [expired, {'key1': 1}]
         self.sp.cache_times['a'] = {'key1': expired}
-        # 'b' has both keys but expired, and 'key2' changed on core -> triggers diff_fetch (diff=True)
+        # 'b' has both keys but expired, and 'key2' changed on core -> diff returns it
         self.sp.torrents['b'] = [expired, {'key1': 1, 'key2': 2}]
         self.sp.cache_times['b'] = {'key1': expired, 'key2': expired}
         client.core.torrents['b']['key2'] = 20
@@ -353,3 +387,57 @@ class TestSessionProxy(BaseTestCase):
                 self.clock.advance(self.sp.cache_time + 0.1)
                 await fetch()
                 assert client.core.calls == [(keys, True)]
+
+    async def test_partial_diff_merges_into_cache(self):
+        keys = ['key1', 'key2', 'key3']
+        client.core.torrents['a']['key2'] = 99
+        client.core.calls = []
+        self.clock.advance(self.sp.cache_time + 0.1)
+
+        result = await self.sp.get_torrents_status({'id': ['a']}, keys)
+
+        assert result == {'a': {'key1': 1, 'key2': 99, 'key3': 3}}
+        assert client.core.calls == [(keys, True)]
+
+    async def test_expired_complete_entry_fetches_with_diff(self):
+        keys = ['key1', 'key2']
+        client.core.calls = []
+        self.clock.advance(self.sp.cache_time + 0.1)
+
+        await self.sp.get_torrent_status('a', keys)
+        await self.sp.get_torrents_status({'id': ['b']}, keys)
+
+        assert client.core.calls == [(keys, True), (keys, True)]
+
+    async def test_cache_matches_real_torrent_diff_baseline(self):
+        status = {'key1': 1, 'key2': 2, 'key3': 3}
+        core = TorrentCore({'a': status})
+        self.patch(client, 'core', core)
+        self.sp.torrents = {'a': [self.clock.seconds() - self.sp.cache_time - 1, {}]}
+        self.sp.cache_times = {'a': {}}
+
+        def assert_cache_matches_baseline():
+            cached = self.sp.torrents['a'][1]
+            baseline = core.torrents['a'].prev_status['session-1']
+            for key in cached.keys() & baseline.keys():
+                assert cached[key] == baseline[key], key
+
+        # Another caller on this session seeds key2 into the daemon baseline.
+        await core.get_torrent_status('a', ['key2'], True)
+        self.clock.advance(self.sp.cache_time + 0.1)
+        result = await self.sp.get_torrents_status({'id': ['a']}, ['key2', 'public'])
+        assert result == {'a': {'key2': 2}}
+        assert_cache_matches_baseline()
+
+        self.clock.advance(self.sp.cache_time + 0.1)
+        await self.sp.get_torrent_status('a', ['key1'])
+        status['key1'] = 5
+        self.clock.advance(self.sp.cache_time + 0.1)
+        await self.sp.get_torrent_status('a', ['key1', 'key3'])
+        assert_cache_matches_baseline()
+
+        status['key1'] = 1
+        self.clock.advance(self.sp.cache_time + 0.1)
+        result = await self.sp.get_torrents_status({'id': ['a']}, ['key1'])
+        assert result == {'a': {'key1': 1}}
+        assert_cache_matches_baseline()

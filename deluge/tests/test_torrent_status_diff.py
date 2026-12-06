@@ -140,3 +140,33 @@ def test_get_status_diff_false_does_not_overwrite_diff_baseline():
     status['progress'] = 75
     assert torrent.get_status(['state'], diff=False) == {'state': 'Downloading'}
     assert torrent.get_status(['state', 'progress'], diff=True) == {'progress': 75}
+
+
+def test_get_status_disjoint_keyset_round_trip_keeps_baseline():
+    torrent = build_torrent(
+        {
+            'state': 'Seeding',
+            'progress': 100,
+            'save_path': '/downloads',
+            'label': 'linux',
+        }
+    )
+
+    assert torrent.get_status(['state', 'progress'], diff=True) == {
+        'state': 'Seeding',
+        'progress': 100,
+    }
+    assert torrent.get_status(['save_path', 'label'], diff=True) == {
+        'save_path': '/downloads',
+        'label': 'linux',
+    }
+    assert torrent.get_status(['state', 'progress'], diff=True) == {}
+
+
+def test_get_status_first_diff_result_does_not_alias_baseline():
+    torrent = build_torrent({'state': 'Seeding', 'progress': 100})
+
+    result = torrent.get_status(['state', 'progress'], diff=True)
+    result['progress'] = 0
+
+    assert torrent.get_status(['state', 'progress'], diff=True) == {}
