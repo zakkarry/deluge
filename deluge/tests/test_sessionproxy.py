@@ -5,7 +5,8 @@
 # the additional special exception to link portions of this program with the OpenSSL library.
 # See LICENSE for more details.
 #
-from twisted.internet.defer import maybeDeferred, succeed
+import pytest
+from twisted.internet.defer import fail, maybeDeferred, succeed
 from twisted.internet.task import Clock
 
 import deluge.component as component
@@ -24,6 +25,8 @@ class Core:
         self.torrents['c'] = {'key1': 1, 'key2': 2, 'key3': 3}
         self.current_session = 'sessionproxy'
         self.prev_status = {}
+        self.calls = []
+        self.fail_diff = set()
 
     def _get_requested_status(self, torrent_id, keys):
         if not keys:
@@ -68,6 +71,9 @@ class Core:
         return maybeDeferred(self.torrents.keys)
 
     def get_torrent_status(self, torrent_id, keys, diff=False):
+        self.calls.append((list(keys), diff))
+        if diff in self.fail_diff:
+            return fail(RuntimeError(f'get_torrent_status diff={diff} failed'))
         current_status = self._get_requested_status(torrent_id, keys)
         if not diff:
             return succeed(current_status)
@@ -75,6 +81,9 @@ class Core:
         return succeed(self._get_diff_status(torrent_id, current_status))
 
     def get_torrents_status(self, filter_dict, keys, diff=False):
+        self.calls.append((list(keys), diff))
+        if diff in self.fail_diff:
+            return fail(RuntimeError(f'get_torrents_status diff={diff} failed'))
         torrents = self._get_torrent_ids(filter_dict)
         ret = {}
         for torrent_id in torrents:
@@ -256,3 +265,19 @@ class TestSessionProxy(BaseTestCase):
         self.sp.on_torrent_state_changed('a', 'Seeding')
 
         assert self.sp.torrents['a'][1]['state'] == 'Seeding'
+
+    async def test_get_torrents_status_propagates_rpc_failure(self):
+        expired = self.clock.seconds() - self.sp.cache_time - 1
+        # 'a' lacks key2 (full fetch); 'b' is complete but expired (diff fetch).
+        cases = [({False}, ['a']), ({True}, ['b']), ({False, True}, ['a', 'b'])]
+        for fail_diff, torrent_ids in cases:
+            self.sp.torrents['a'] = [expired, {'key1': 1}]
+            self.sp.cache_times['a'] = {'key1': expired}
+            self.sp.torrents['b'] = [expired, {'key1': 1, 'key2': 2}]
+            self.sp.cache_times['b'] = {'key1': expired, 'key2': expired}
+            client.core.fail_diff = fail_diff
+
+            with pytest.raises(RuntimeError, match='get_torrents_status diff='):
+                await self.sp.get_torrents_status(
+                    {'id': torrent_ids}, ['key1', 'key2']
+                )

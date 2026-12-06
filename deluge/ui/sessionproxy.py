@@ -272,8 +272,11 @@ class SessionProxy(component.Component):
                 deferreds.append(d)
 
             if deferreds:
-                return DeferredList(deferreds).addCallback(
-                    lambda _: self.create_status_dict(torrent_ids, keys)
+                return DeferredList(
+                    deferreds, fireOnOneErrback=True, consumeErrors=True
+                ).addCallbacks(
+                    lambda _: self.create_status_dict(torrent_ids, keys),
+                    lambda failure: failure.value.subFailure,
                 )
 
             return maybeDeferred(self.create_status_dict, torrent_ids, keys)
