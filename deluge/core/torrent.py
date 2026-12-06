@@ -1224,7 +1224,7 @@ class Torrent:
             # the torrent_paused alert from libtorrent will not be generated.
             self.update_state()
             component.get('EventManager').emit(
-                TorrentStateChangedEvent(self.torrent_id, 'Paused')
+                TorrentStateChangedEvent(self.torrent_id, self.state)
             )
         else:
             try:

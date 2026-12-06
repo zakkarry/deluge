@@ -346,6 +346,23 @@ class TestTorrent(BaseTestCase):
         assert result == 100
         assert isinstance(result, int)
 
+    def test_pause_paused_torrent_emits_actual_state(self):
+        atp = self.get_torrent_atp('test_torrent.file.torrent')
+        handle = self.session.add_torrent(atp)
+        self.torrent = Torrent(handle, {})
+        self.torrent.state = 'Moving'
+        self.torrent.status = mock.MagicMock(paused=True)
+        lt_status = mock.MagicMock(moving_storage=True)
+        lt_status.errc.value.return_value = 0
+        self.torrent.get_lt_status = mock.Mock(return_value=lt_status)
+
+        event_manager = component.get('EventManager')
+        with mock.patch.object(event_manager, 'emit') as emit:
+            self.torrent.pause()
+
+        states = [call.args[0].args for call in emit.call_args_list]
+        assert states == [[self.torrent.torrent_id, 'Moving']]
+
     def test_get_name_unicode(self):
         """Test retrieving a unicode torrent name from libtorrent."""
         atp = self.get_torrent_atp('unicode_file.torrent')
