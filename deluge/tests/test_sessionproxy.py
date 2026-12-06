@@ -402,6 +402,17 @@ class TestSessionProxy(BaseTestCase):
         result = await self.sp.get_torrents_status({'id': ['d']}, ['key1'])
         assert result == {'d': {'key1': 6}}
 
+    async def test_unchanged_keys_stay_fresh_after_diff_poll(self):
+        keys = ['key1', 'key2']
+        self.clock.advance(self.sp.cache_time + 0.1)
+        await self.sp.get_torrents_status({'id': ['a']}, keys)
+
+        client.core.calls = []
+        result = await self.sp.get_torrents_status({'id': ['a']}, keys)
+
+        assert result == {'a': {'key1': 1, 'key2': 2}}
+        assert client.core.calls == []
+
     async def test_partial_diff_merges_into_cache(self):
         keys = ['key1', 'key2', 'key3']
         client.core.torrents['a']['key2'] = 99

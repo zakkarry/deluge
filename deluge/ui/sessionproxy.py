@@ -287,9 +287,12 @@ class SessionProxy(component.Component):
             for key, value in result.items():
                 try:
                     self.torrents[key][0] = t
-                    self.torrents[key][1].update(value)
-                    for k in value:
-                        self.cache_times[key][k] = t
+                    cached = self.torrents[key][1]
+                    cached.update(value)
+                    # Keys a diff omits are unchanged, so they are fresh too.
+                    for k in keys or value:
+                        if k in cached:
+                            self.cache_times[key][k] = t
                 except KeyError:
                     # The torrent was removed
                     continue
