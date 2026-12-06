@@ -113,6 +113,13 @@ class SessionProxy(component.Component):
                 continue
         return sd
 
+    def is_key_missing(self, torrent_id, key):
+        """Return True if the key is neither cached nor known to be absent."""
+        return (
+            key not in self.torrents[torrent_id][1]
+            and key not in self.cache_times[torrent_id]
+        )
+
     def fetch_missing_keys(self, torrent_ids, keys):
         """Fill cache keys that a diff fetch did not return.
 
@@ -141,6 +148,11 @@ class SessionProxy(component.Component):
                     if key not in cached:
                         cached[key] = value
                         self.cache_times[torrent_id][key] = t
+            # Keys still absent are unknown to the daemon; never refetch them here.
+            for torrent_id in torrent_ids:
+                if torrent_id in self.torrents:
+                    for key in keys:
+                        self.cache_times[torrent_id].setdefault(key, t)
 
         d = client.core.get_torrents_status({'id': torrent_ids}, keys, False)
         return d.addCallback(on_status)
@@ -189,7 +201,7 @@ class SessionProxy(component.Component):
                 keys = list(self.torrents[torrent_id][1])
 
             for key in keys:
-                if key not in self.torrents[torrent_id][1]:
+                if self.is_key_missing(torrent_id, key):
                     keys_to_get.append(key)
                 elif (
                     time() - self.cache_times[torrent_id].get(key, 0.0)
@@ -215,7 +227,11 @@ class SessionProxy(component.Component):
                             f'Status missing for torrent (removed?): {torrent_id}'
                         )
                         return {}
-                    missing = [key for key in keys_to_get if key not in cached]
+                    missing = [
+                        key
+                        for key in keys_to_get
+                        if self.is_key_missing(torrent_id, key)
+                    ]
                     d = self.fetch_missing_keys(
                         [torrent_id] if missing else [], missing
                     )
@@ -279,9 +295,7 @@ class SessionProxy(component.Component):
             for torrent_id in result:
                 if torrent_id not in self.torrents:
                     continue
-                absent = [
-                    key for key in keys if key not in self.torrents[torrent_id][1]
-                ]
+                absent = [key for key in keys if self.is_key_missing(torrent_id, key)]
                 if absent or not keys:
                     missing_ids.append(torrent_id)
                     missing_keys.update(absent)
@@ -303,7 +317,7 @@ class SessionProxy(component.Component):
 
                 for key in requested_keys:
                     if (
-                        key not in torrent[1]
+                        self.is_key_missing(torrent_id, key)
                         or t - self.cache_times[torrent_id].get(key, 0.0)
                         > self.cache_time
                     ):

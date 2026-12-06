@@ -31,7 +31,9 @@ class Core:
     def _get_requested_status(self, torrent_id, keys):
         if not keys:
             keys = list(self.torrents[torrent_id])
-        return {key: self.torrents[torrent_id][key] for key in keys}
+        # Like the daemon, silently drop keys it does not know.
+        status = self.torrents[torrent_id]
+        return {key: status[key] for key in keys if key in status}
 
     def _get_torrent_ids(self, filter_dict):
         if not filter_dict:
@@ -335,3 +337,19 @@ class TestSessionProxy(BaseTestCase):
         self.clock.advance(self.sp.cache_time + 0.1)
         result = await self.sp.get_torrents_status({'id': ['d']}, ['key2'])
         assert result == {'d': {'key2': 2}}
+
+    async def test_unknown_key_does_not_force_diff_false_polls(self):
+        keys = ['key1', 'public']
+        fetches = [
+            lambda: self.sp.get_torrent_status('a', keys),
+            lambda: self.sp.get_torrents_status({'id': ['b']}, keys),
+            lambda: self.sp.get_torrents_status({'key1': [1]}, keys),
+        ]
+        for fetch in fetches:
+            self.clock.advance(self.sp.cache_time + 0.1)
+            await fetch()
+            for _poll in range(2):
+                client.core.calls = []
+                self.clock.advance(self.sp.cache_time + 0.1)
+                await fetch()
+                assert client.core.calls == [(keys, True)]
