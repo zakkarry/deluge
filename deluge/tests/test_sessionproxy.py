@@ -388,6 +388,20 @@ class TestSessionProxy(BaseTestCase):
                 await fetch()
                 assert client.core.calls == [(keys, True)]
 
+    async def test_untracked_torrent_is_cached_as_full_list_entry(self):
+        client.core.torrents['d'] = {'key1': 1, 'key2': 2, 'key3': 3}
+        # Another caller on this session seeds the baseline, so the diff is partial.
+        await client.core.get_torrent_status('d', ['key1', 'key2'], True)
+        client.core.torrents['d']['key1'] = 5
+
+        result = await self.sp.get_torrent_status('d', ['key1', 'key2'])
+        assert result == {'key1': 5, 'key2': 2}
+
+        client.core.torrents['d']['key1'] = 6
+        self.clock.advance(self.sp.cache_time + 0.1)
+        result = await self.sp.get_torrents_status({'id': ['d']}, ['key1'])
+        assert result == {'d': {'key1': 6}}
+
     async def test_partial_diff_merges_into_cache(self):
         keys = ['key1', 'key2', 'key3']
         client.core.torrents['a']['key2'] = 99

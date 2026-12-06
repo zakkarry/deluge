@@ -246,14 +246,20 @@ class SessionProxy(component.Component):
             d = client.core.get_torrent_status(torrent_id, keys, True)
 
             def on_status(result):
-                if result:
-                    t = time()
-                    self.torrents[torrent_id] = (t, result)
-                    self.cache_times[torrent_id] = {}
-                    for key in result:
-                        self.cache_times[torrent_id][key] = t
-
-                return result
+                if not result:
+                    return result
+                t = time()
+                self.torrents[torrent_id] = [t, result]
+                self.cache_times[torrent_id] = dict.fromkeys(result, t)
+                missing = [key for key in keys if key not in result]
+                d = self.fetch_missing_keys(
+                    [torrent_id] if missing or not keys else [], missing
+                )
+                return d.addCallback(
+                    lambda _: self.create_status_dict([torrent_id], keys).get(
+                        torrent_id, {}
+                    )
+                )
 
             return d.addCallback(on_status)
 
