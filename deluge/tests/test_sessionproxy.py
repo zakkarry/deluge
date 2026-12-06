@@ -301,3 +301,37 @@ class TestSessionProxy(BaseTestCase):
 
         multi_result = await self.sp.get_torrents_status({'id': ['b']}, [])
         assert multi_result == {'b': client.core.torrents['b']}
+
+    async def test_refetch_with_missing_key_keeps_diff_baseline_in_sync(self):
+        refetches = {
+            'a': lambda keys: self.sp.get_torrent_status('a', keys),
+            'b': lambda keys: self.sp.get_torrents_status({'id': ['b']}, keys),
+        }
+        for torrent_id, refetch in refetches.items():
+            core_status = client.core.torrents[torrent_id]
+            self.clock.advance(self.sp.cache_time + 0.1)
+            # Diff poll records key1 = 1 (v0) in the daemon baseline.
+            await self.sp.get_torrents_status({'id': [torrent_id]}, ['key1'])
+
+            core_status['key1'] = 5
+            core_status['key4'] = 4
+            self.clock.advance(self.sp.cache_time + 0.1)
+            await refetch(['key1', 'key4'])
+
+            core_status['key1'] = 1
+            self.clock.advance(self.sp.cache_time + 0.1)
+            result = await self.sp.get_torrents_status({'id': [torrent_id]}, ['key1'])
+            assert result == {torrent_id: {'key1': 1}}
+
+    async def test_torrent_added_after_keyword_poll_keeps_diff_baseline_in_sync(self):
+        client.core.torrents['d'] = {'key1': 1, 'key2': 2, 'key3': 3}
+        # The keyword poll records key2 = 2 for 'd' before its TorrentAddedEvent.
+        await self.sp.get_torrents_status({'key1': [1]}, ['key2'])
+
+        client.core.torrents['d']['key2'] = 5
+        self.sp.on_torrent_added('d', False)
+
+        client.core.torrents['d']['key2'] = 2
+        self.clock.advance(self.sp.cache_time + 0.1)
+        result = await self.sp.get_torrents_status({'id': ['d']}, ['key2'])
+        assert result == {'d': {'key2': 2}}

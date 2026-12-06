@@ -8,7 +8,7 @@
 import logging
 from time import time
 
-from twisted.internet.defer import DeferredList, maybeDeferred, succeed
+from twisted.internet.defer import maybeDeferred, succeed
 
 import deluge.component as component
 from deluge.ui.client import client
@@ -113,6 +113,38 @@ class SessionProxy(component.Component):
                 continue
         return sd
 
+    def fetch_missing_keys(self, torrent_ids, keys):
+        """Fill cache keys that a diff fetch did not return.
+
+        A diff fetch only omits a key whose value matches this session's daemon
+        baseline, so these diff=False values only fill keys absent from the cache
+        and never overwrite a cached value.
+
+        Args:
+            torrent_ids (list of str): The torrents with absent keys.
+            keys (list of str): The absent keys, or an empty list for all keys.
+
+        Returns:
+            Deferred: Fires when the cache is filled.
+
+        """
+        if not torrent_ids:
+            return succeed(None)
+
+        def on_status(result):
+            t = time()
+            for torrent_id, status in result.items():
+                if torrent_id not in self.torrents:
+                    continue
+                cached = self.torrents[torrent_id][1]
+                for key, value in status.items():
+                    if key not in cached:
+                        cached[key] = value
+                        self.cache_times[torrent_id][key] = t
+
+        d = client.core.get_torrents_status({'id': torrent_ids}, keys, False)
+        return d.addCallback(on_status)
+
     def get_torrent_status(self, torrent_id, keys):
         """
         Get a status dict for one torrent.
@@ -129,7 +161,7 @@ class SessionProxy(component.Component):
         if torrent_id in self.torrents:
             torrent = self.torrents[torrent_id]
             if not keys and (not torrent[1] or time() - torrent[0] > self.cache_time):
-                d = client.core.get_torrent_status(torrent_id, [], False)
+                d = client.core.get_torrent_status(torrent_id, [], True)
 
                 def on_status(result, torrent_id):
                     t = time()
@@ -138,24 +170,26 @@ class SessionProxy(component.Component):
                         self.torrents[torrent_id][1].update(result)
                         for key in result:
                             self.cache_times[torrent_id][key] = t
-                        return self.create_status_dict([torrent_id], keys)[torrent_id]
                     except KeyError:
                         log.debug(
                             f'Status missing for torrent (removed?): {torrent_id}'
                         )
                         return {}
+                    return self.fetch_missing_keys([torrent_id], []).addCallback(
+                        lambda _: self.create_status_dict([torrent_id], keys).get(
+                            torrent_id, {}
+                        )
+                    )
 
                 return d.addCallback(on_status, torrent_id)
 
             # Keep track of keys we need to request from the core
             keys_to_get = []
-            fetch_diff = True
             if not keys:
                 keys = list(self.torrents[torrent_id][1])
 
             for key in keys:
                 if key not in self.torrents[torrent_id][1]:
-                    fetch_diff = False
                     keys_to_get.append(key)
                 elif (
                     time() - self.cache_times[torrent_id].get(key, 0.0)
@@ -165,21 +199,31 @@ class SessionProxy(component.Component):
             if not keys_to_get:
                 return succeed(self.create_status_dict([torrent_id], keys)[torrent_id])
             else:
-                d = client.core.get_torrent_status(torrent_id, keys_to_get, fetch_diff)
+                d = client.core.get_torrent_status(torrent_id, keys_to_get, True)
 
                 def on_status(result, torrent_id):
                     t = time()
                     try:
                         self.torrents[torrent_id][0] = t
-                        self.torrents[torrent_id][1].update(result)
+                        cached = self.torrents[torrent_id][1]
+                        cached.update(result)
                         for key in keys_to_get:
-                            self.cache_times[torrent_id][key] = t
-                        return self.create_status_dict([torrent_id], keys)[torrent_id]
+                            if key in cached:
+                                self.cache_times[torrent_id][key] = t
                     except KeyError:
                         log.debug(
                             f'Status missing for torrent (removed?): {torrent_id}'
                         )
                         return {}
+                    missing = [key for key in keys_to_get if key not in cached]
+                    d = self.fetch_missing_keys(
+                        [torrent_id] if missing else [], missing
+                    )
+                    return d.addCallback(
+                        lambda _: self.create_status_dict([torrent_id], keys).get(
+                            torrent_id, {}
+                        )
+                    )
 
                 return d.addCallback(on_status, torrent_id)
         else:
@@ -229,55 +273,49 @@ class SessionProxy(component.Component):
                     continue
             return result
 
+        def fill_missing(result):
+            missing_ids = []
+            missing_keys = set()
+            for torrent_id in result:
+                if torrent_id not in self.torrents:
+                    continue
+                absent = [
+                    key for key in keys if key not in self.torrents[torrent_id][1]
+                ]
+                if absent or not keys:
+                    missing_ids.append(torrent_id)
+                    missing_keys.update(absent)
+            return self.fetch_missing_keys(missing_ids, sorted(missing_keys))
+
         def fetch_cached_status(torrent_ids):
-            full_fetch = []
-            diff_fetch = []
+            to_fetch = []
             t = time()
 
             for torrent_id in torrent_ids:
                 torrent = self.torrents[torrent_id]
                 if not keys:
                     if not torrent[1] or t - torrent[0] > self.cache_time:
-                        full_fetch.append(torrent_id)
+                        to_fetch.append(torrent_id)
                         continue
                     requested_keys = list(torrent[1])
                 else:
                     requested_keys = keys
 
-                needs_fetch = False
-                needs_full_fetch = False
                 for key in requested_keys:
-                    if key not in torrent[1]:
-                        needs_fetch = True
-                        needs_full_fetch = True
-                    elif (
-                        t - self.cache_times[torrent_id].get(key, 0.0) > self.cache_time
+                    if (
+                        key not in torrent[1]
+                        or t - self.cache_times[torrent_id].get(key, 0.0)
+                        > self.cache_time
                     ):
-                        needs_fetch = True
+                        to_fetch.append(torrent_id)
+                        break
 
-                if needs_fetch:
-                    if needs_full_fetch:
-                        full_fetch.append(torrent_id)
-                    else:
-                        diff_fetch.append(torrent_id)
-
-            deferreds = []
-            if full_fetch:
-                d = client.core.get_torrents_status({'id': full_fetch}, keys, False)
+            if to_fetch:
+                d = client.core.get_torrents_status({'id': to_fetch}, keys, True)
                 d.addCallback(update_cache)
-                deferreds.append(d)
-
-            if diff_fetch:
-                d = client.core.get_torrents_status({'id': diff_fetch}, keys, True)
-                d.addCallback(update_cache)
-                deferreds.append(d)
-
-            if deferreds:
-                return DeferredList(
-                    deferreds, fireOnOneErrback=True, consumeErrors=True
-                ).addCallbacks(
-                    lambda _: self.create_status_dict(torrent_ids, keys),
-                    lambda failure: failure.value.subFailure,
+                d.addCallback(fill_missing)
+                return d.addCallback(
+                    lambda _: self.create_status_dict(torrent_ids, keys)
                 )
 
             return maybeDeferred(self.create_status_dict, torrent_ids, keys)
@@ -299,23 +337,7 @@ class SessionProxy(component.Component):
             def on_status(result):
                 update_cache(result)
                 torrent_ids = [tid for tid in result if tid in self.torrents]
-                missing_torrent_ids = []
-
-                for torrent_id in torrent_ids:
-                    if not keys:
-                        if not self.torrents[torrent_id][1]:
-                            missing_torrent_ids.append(torrent_id)
-                    elif any(key not in self.torrents[torrent_id][1] for key in keys):
-                        missing_torrent_ids.append(torrent_id)
-
-                if not missing_torrent_ids:
-                    return self.create_status_dict(torrent_ids, keys)
-
-                missing_status = client.core.get_torrents_status(
-                    {'id': missing_torrent_ids}, keys, False
-                )
-                missing_status.addCallback(update_cache)
-                return missing_status.addCallback(
+                return fill_missing(result).addCallback(
                     lambda _: self.create_status_dict(torrent_ids, keys)
                 )
 
@@ -329,14 +351,6 @@ class SessionProxy(component.Component):
     def on_torrent_added(self, torrent_id, from_state):
         self.torrents[torrent_id] = [time() - self.cache_time - 1, {}]
         self.cache_times[torrent_id] = {}
-
-        def on_status(status):
-            self.torrents[torrent_id][1].update(status)
-            t = time()
-            for key in status:
-                self.cache_times[torrent_id][key] = t
-
-        client.core.get_torrent_status(torrent_id, []).addCallback(on_status)
 
     def on_torrent_removed(self, torrent_id):
         if torrent_id in self.torrents:
